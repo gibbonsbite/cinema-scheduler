@@ -2221,18 +2221,33 @@ const ScheduleUI = (() => {
     const n = currentSchedule.naytokset.find(n => n.id === contextTarget);
     if (!n) return;
     const settings = Storage.getSettings();
-    const endMin = Scheduler.toMin(n.loppuu ?? toHHMM(toMin(n.alkaa) + n.kesto));
-    const newStart = ceilSnap(endMin + settings.minimivali_sama_sali, snapOf(settings));
-    const newEnd = newStart + n.kesto;
+    // The copy wants the spot right after the original. It goes to the first
+    // free spot from there on (or, if the rest of the day is full, the
+    // nearest free spot earlier) and never moves other shows - a menu click
+    // has no preview. Pushing it in blindly used to put it under the next
+    // show, or past 24:00 off the grid, invisible but still exported.
+    const step = snapOf(settings);
+    const id = Date.now().toString(36) + Math.random().toString(36).slice(2);
+    const base = { ...n, id };
+    const wanted = ceilSnap(toMin(n.alkaa) + n.kesto + settings.minimivali_sama_sali, step);
+    const maxStart = latestStart(n.kesto, step);
+    const reasons = refusalReasons(base, wanted, n.kesto, settings);
+    let start = null;
+    for (let s = wanted; s <= maxStart && start == null; s += step) {
+      if (!refusalReasons(base, s, n.kesto, settings).length) start = s;
+    }
+    if (start == null) start = nearestFreeStart(base, wanted, n.kesto, settings);
+    if (wanted > maxStart) reasons.unshift(`päättyisi ${dot(wanted + n.kesto)}, klo 24 jälkeen`);
+    const candidate = { wanted, start, reasons };
+    if (start == null) {
+      showWarning(`${refusalText(candidate)}\nSalissa ei ole tänä päivänä yhtään vapaata kohtaa, joten näytöstä ei kopioitu.`);
+      return;
+    }
     pushUndo();
-    currentSchedule.naytokset.push({
-      ...n,
-      id: Date.now().toString(36) + Math.random().toString(36).slice(2),
-      alkaa: toHHMM(newStart),
-      loppuu: toHHMM(newEnd),
-    });
+    currentSchedule.naytokset.push({ ...base, alkaa: toHHMM(start), loppuu: toHHMM(start + n.kesto) });
     Storage.saveSchedule(currentSchedule);
     renderGrid();
+    if (start !== wanted) snappedNotice(candidate, 'kopioitiin');
   }
 
   function saveEditModal() {
